@@ -1,0 +1,105 @@
+name: Update shoreline data
+
+# تحديث أسبوعي لبيانات خط الشاطئ + تشغيل يدوي.
+# ملحوظة النشر: commit يتم بـ GITHUB_TOKEN، وGitHub لا يُطلق workflows
+# أخرى عند push بهذا التوكن (منع التكرار)، لذلك لا نعتمد على push
+# لتشغيل pages.yml؛ بل نستدعيه هنا كـ reusable workflow بعد التحديث
+# إن تغيّرت البيانات فعلًا. انظر README قسم «النشر».
+on:
+  schedule:
+    # الاثنين 03:17 UTC (05:17/06:17 القاهرة) — بعيدًا عن بداية الساعة
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "وضع التشغيل"
+        type: choice
+        options: [weekly, current-month, latest, backfill, all]
+        default: weekly
+      sector:
+        description: "معرّف قطاع واحد (اختياري، مثال: burullus-damietta)"
+        type: string
+        default: ""
+      max_backfill_sector_months:
+        description: "حد استكمال الأرشيف (قطاع-شهر) لهذا التشغيل"
+        type: string
+        default: "7"
+      time_budget_min:
+        description: "ميزانية وقت الـ pipeline بالدقائق"
+        type: string
+        default: "240"
+
+permissions:
+  contents: write
+
+# تشغيل واحد في كل مرة؛ لا إلغاء لتشغيل جارٍ حتى لا يضيع تقدم جزئي
+concurrency:
+  group: update-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    outputs:
+      data_changed: ${{ steps.commit.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run pipeline
+        env:
+          GDAL_DISABLE_READDIR_ON_OPEN: EMPTY_DIR
+          CPL_VSIL_CURL_ALLOWED_EXTENSIONS: ".tif"
+        run: |
+          ARGS="--mode ${{ inputs.mode || 'weekly' }}"
+          ARGS="$ARGS --max-backfill-sector-months ${{ inputs.max_backfill_sector_months || '7' }}"
+          ARGS="$ARGS --time-budget-min ${{ inputs.time_budget_min || '240' }}"
+          if [ -n "${{ inputs.sector }}" ]; then
+            ARGS="$ARGS --sector ${{ inputs.sector }}"
+          fi
+          echo "python scripts/update_data.py $ARGS"
+          python scripts/update_data.py $ARGS
+
+      # checkpoint للتشخيص/الاستئناف اليدوي عند الفشل فقط (لا يُرفع لـ Git)
+      - name: Upload checkpoints on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkpoints
+          path: .checkpoints/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Commit data if changed
+        id: commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          if git diff --cached --quiet; then
+            echo "لا تغير في البيانات — بلا commit وبلا نشر."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git commit -m "data: weekly shoreline update $(date -u +%F)"
+            git push
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # نشر Pages فقط إن تغيّرت البيانات (أو عند تشغيل يدوي بلا تغير؟
+  # لا: النشر اليدوي متاح من pages.yml نفسه عبر workflow_dispatch)
+  deploy:
+    needs: update
+    if: needs.update.outputs.data_changed == 'true'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml
