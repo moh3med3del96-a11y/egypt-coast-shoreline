@@ -79,6 +79,50 @@ class TestMonths(unittest.TestCase):
         self.assertNotIn(ud.SECTORS[0].id, [s for _, s in plan2])
 
 
+class TestMonthChoice(unittest.TestCase):
+    def test_validate_month_choice(self):
+        today = date(2026, 12, 29)
+        self.assertEqual(ud.validate_month_choice("2026-01", today),
+                         "2026-01")
+        self.assertEqual(ud.validate_month_choice("2026-12", today),
+                         "2026-12")
+        for bad in (None, "", "2026-1", "2026/01", "2026-13",
+                    "2027-01", "2025-12"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                ud.validate_month_choice(bad, today)
+
+    def test_parse_args_month_mode(self):
+        month = ud.month_key(ud.cairo_today())
+        cfg = ud.parse_args(["--mode", "month", "--month", month,
+                             "--sector", "burullus-damietta"])
+        self.assertEqual(cfg.mode, "month")
+        self.assertEqual(cfg.month, month)
+        self.assertEqual(cfg.sector_ids, ["burullus-damietta"])
+        with self.assertRaises(SystemExit):
+            ud.parse_args(["--mode", "month"])  # بلا شهر
+        with self.assertRaises(SystemExit):
+            ud.parse_args(["--mode", "weekly", "--month", "2026-01"])
+
+    def test_prune_keeps_archive_transect_pairs(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ud.DataStore(Path(tmp))
+            store.months_dir.mkdir(parents=True)
+            store.transects_dir.mkdir(parents=True)
+            for name in ("2026-12__2026-11", "2026-12__2026-01",
+                         "2026-01__2025-12"):
+                (store.transects_dir / f"{name}.json").write_text(
+                    json.dumps({"transects": []}))
+            removed = store.prune(date(2026, 12, 29))
+            self.assertIn("2026-01__2025-12.json", removed)
+            self.assertTrue(store.transects_path(
+                "2026-12", "2026-01").exists())
+            index = store.build_index(date(2026, 12, 29))
+            self.assertIn("2026-12__2026-01", index["transects"])
+            self.assertIn("2026-12__2026-11", index["transects"])
+
+
 class TestTriageAndSelection(unittest.TestCase):
     def _item(self, iid, dt, cloud):
         return {"id": iid,
@@ -156,6 +200,49 @@ class TestExtractionSynthetic(unittest.TestCase):
         self.assertTrue(all(80 < r[6] < 140 for r in rows))  # ترسيب موجب
         summary = ud.nsm_summary(rows, 30)
         self.assertEqual(summary["transects"], len(rows))
+
+    def test_pair_transects_single_sector_merge(self):
+        """شهر مختار لقطاع واحد: مقاطع باقي القطاعات تبقى، وملخص
+        nsm لشهر حالي لا يُكتب فوقه بمقارنة أبعد من الشهر السابق."""
+        import json
+        import tempfile
+        today = date(2026, 12, 29)
+        sector_id = "bardawil-arish"
+        idx = list(ud.SECTORS_BY_ID).index(sector_id)
+        prev = [(33.65, 31.168), (33.80, 31.128)]
+        cur = [(33.65, 31.169), (33.80, 31.129)]
+
+        def entry(coords):
+            return {"status": "warning", "uncertaintyM": 10.0,
+                    "lines": [ud.encode_line(coords)], "nsm": None}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ud.DataStore(Path(tmp))
+            store.save_month("2026-01", ud.month_payload(
+                "2026-01", today, {sector_id: entry(prev)}))
+            dec = entry(cur)
+            dec["nsm"] = {"medianM": -2.0, "transects": 5}
+            store.save_month("2026-12", ud.month_payload(
+                "2026-12", today, {sector_id: dec}))
+            store.transects_dir.mkdir(parents=True, exist_ok=True)
+            other = [0, 0, 2500000, 3150000, 2500000, 3150000, 1.0]
+            store.transects_path("2026-12", "2026-01").write_text(
+                json.dumps({"currentMonth": "2026-12",
+                            "comparisonMonth": "2026-01",
+                            "spacingM": 200, "transects": [other]}))
+            cfg = ud.RunConfig(mode="month", month="2026-01",
+                               sector_ids=[sector_id],
+                               data_dir=Path(tmp))
+            count = ud.update_pair_transects(
+                store, cfg, "2026-12", "2026-01", today, [sector_id])
+            saved = json.loads(store.transects_path(
+                "2026-12", "2026-01").read_text())
+            self.assertEqual(count, len(saved["transects"]))
+            self.assertIn(other, saved["transects"])  # قطاع آخر باقٍ
+            self.assertTrue(any(r[0] == idx
+                                for r in saved["transects"]))
+            dec_after = store.load_month("2026-12")["sectors"][sector_id]
+            self.assertEqual(dec_after["nsm"]["medianM"], -2.0)
 
 
 if __name__ == "__main__":

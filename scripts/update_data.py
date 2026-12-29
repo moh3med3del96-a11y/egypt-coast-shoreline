@@ -30,6 +30,7 @@ collection ``sentinel-2-l2a``. لا Landsat ولا Sentinel-1 SAR.
   python scripts/update_data.py --dry-run --sector burullus-damietta
   python scripts/update_data.py --mode weekly
   python scripts/update_data.py --mode current-month --sector rashid-burullus
+  python scripts/update_data.py --mode month --month 2026-01 --sector burullus-damietta
 """
 from __future__ import annotations
 
@@ -308,6 +309,31 @@ def plan_backfill(months_meta: dict[str, Optional[dict[str, Any]]],
 def months_to_prune(existing_keys: Iterable[str], today: date) -> list[str]:
     keep = set(last_n_months(today))
     return sorted(k for k in existing_keys if k not in keep)
+
+
+def validate_month_choice(month: Optional[str], today: date) -> str:
+    """التحقق من شهر مختار يدويًا بصيغة YYYY-MM داخل أرشيف 12 شهرًا.
+
+    يُرفض الشهر المستقبلي والأقدم من الأرشيف (سيُقلم فورًا) والصيغة
+    الخاطئة، برسالة واضحة بدل حساب يضيع أو يفشل غامضًا.
+    """
+    if not month:
+        raise ValueError("وضع month يتطلب --month بصيغة YYYY-MM "
+                         "(مثال: --month 2026-01)")
+    parts = month.split("-")
+    if len(month) != 7 or len(parts) != 2 or not parts[0].isdigit() \
+            or not parts[1].isdigit() or not 1 <= int(parts[1]) <= 12:
+        raise ValueError(f"صيغة شهر غير صحيحة: {month!r} — "
+                         "المطلوب YYYY-MM (مثال: 2026-01)")
+    if month > month_key(today):
+        raise ValueError(f"الشهر {month} في المستقبل؛ "
+                         f"الشهر الحالي {month_key(today)}")
+    keep = last_n_months(today)
+    if month not in keep:
+        raise ValueError(f"الشهر {month} أقدم من أرشيف آخر "
+                         f"{KEEP_MONTHS} شهرًا ({keep[-1]} إلى {keep[0]}) "
+                         "وسيُحذف بالتقليم؛ اختر شهرًا داخل الأرشيف")
+    return month
 
 
 # ---------------------------------------------------------------------------
@@ -1589,15 +1615,21 @@ class DataStore:
         return self.transects_dir / f"{cur}__{prev}.json"
 
     def prune(self, today: date) -> list[str]:
-        """الاحتفاظ بآخر 12 شهرًا؛ حذف الأقدم وملفات مقاطع غير الحالية."""
+        """الاحتفاظ بآخر 12 شهرًا؛ حذف الأقدم ومقاطع شهور خارج الأرشيف.
+
+        ملفات المقاطع التي طرفاها داخل الأرشيف تبقى (مثل مقاطع شهر
+        مختار يدويًا مقابل الشهر الحالي)، فلا يمحوها تقليم أسبوعي.
+        """
         removed: list[str] = []
         for key in months_to_prune(self.existing_months(), today):
             self.month_path(key).unlink(missing_ok=True)
             removed.append(key)
-        keep_pair = f"{month_key(today)}__{shift_month(month_key(today), -1)}"
+        keep = set(last_n_months(today))
         if self.transects_dir.exists():
             for path in self.transects_dir.glob("*.json"):
-                if path.stem != keep_pair:
+                pair = path.stem.split("__")
+                if len(pair) != 2 or pair[0] not in keep \
+                        or pair[1] not in keep:
                     path.unlink(missing_ok=True)
                     removed.append(path.name)
         return removed
@@ -1646,8 +1678,11 @@ class DataStore:
             elif entry.get("status") in coverage:
                 coverage[entry["status"]] += 1
         transects: dict[str, str] = {}
-        if self.transects_path(cur, prev).exists():
-            transects[f"{cur}__{prev}"] = f"data/transects/{cur}__{prev}.json"
+        if self.transects_dir.exists():
+            for path in sorted(self.transects_dir.glob("*.json")):
+                pair = path.stem.split("__")
+                if len(pair) == 2 and all(len(p) == 7 for p in pair):
+                    transects[path.stem] = f"data/transects/{path.name}"
         return {
             "title": "خط شاطئ الساحل المصري – السلوم إلى رفح",
             "generatedAt": cairo_now_iso(),
@@ -1743,6 +1778,65 @@ def update_month_sectors(client: StacClient, store: DataStore, state: State,
     return sectors
 
 
+def update_pair_transects(store: DataStore, cfg: RunConfig, cur: str,
+                          prev: str, today: date,
+                          sector_ids: Optional[list[str]] = None) -> int:
+    """مقاطع NSM لزوج شهرين (cur مقابل prev) وحفظها.
+
+    عند تحديد قطاعات بعينها تُستبدل مقاطعها فقط وتبقى مقاطع باقي
+    القطاعات من الملف الموجود. ملخص nsm داخل ملف الشهر cur يُحدَّث
+    فقط إن كان prev هو الشهر السابق مباشرة (دلالة الملخص الحالية)،
+    فلا يُكتب فوق ملخص شهر حالي بمقارنة أبعد.
+    """
+    cur_meta = store.load_month(cur) or {}
+    prev_meta = store.load_month(prev) or {}
+    if not cur_meta or not prev_meta:
+        return 0
+    cur_sectors = dict(cur_meta.get("sectors") or {})
+    prev_sectors = prev_meta.get("sectors") or {}
+    wanted = set(sector_ids) if sector_ids else None
+    existing_rows: list[list[Any]] = []
+    if wanted is not None:
+        existing = load_json(store.transects_path(cur, prev), {}) or {}
+        wanted_idx = {i for i, s in enumerate(SECTORS) if s.id in wanted}
+        existing_rows = [r for r in existing.get("transects", [])
+                         if r and r[0] not in wanted_idx]
+    cur_start, cur_month_end = month_bounds(cur)
+    prev_start, prev_end = month_bounds(prev)
+    cur_end = min(cur_month_end, today)
+    days_between = ((cur_start + (cur_end - cur_start) / 2)
+                    - (prev_start + (prev_end - prev_start) / 2)).days
+    new_rows: list[list[Any]] = []
+    for idx, sector in enumerate(SECTORS):
+        if wanted is not None and sector.id not in wanted:
+            continue
+        entry_cur = cur_sectors.get(sector.id)
+        entry_prev = prev_sectors.get(sector.id)
+        if not entry_cur or not entry_prev:
+            continue
+        if entry_cur.get("status") == "invalid" or \
+                entry_prev.get("status") == "invalid":
+            continue
+        rows = compute_transects(idx, sector, entry_cur, entry_prev,
+                                 cfg.resolution)
+        if rows:
+            new_rows.extend(rows)
+            if prev == shift_month(cur, -1):
+                entry_cur["nsm"] = nsm_summary(rows, days_between)
+    all_rows = existing_rows + new_rows
+    if not all_rows:
+        return 0
+    all_rows.sort(key=lambda r: (r[0], r[1]))
+    write_json_if_changed(
+        store.transects_path(cur, prev),
+        {"currentMonth": cur, "comparisonMonth": prev,
+         "spacingM": TRANSECT_STEP_M, "transects": all_rows})
+    if prev == shift_month(cur, -1) and new_rows:
+        store.save_month(cur, month_payload(cur, today, cur_sectors))
+    log(f"مقاطع NSM {cur} مقابل {prev}: {len(all_rows)} مقطعًا")
+    return len(all_rows)
+
+
 def run(cfg: RunConfig) -> int:
     today = cairo_today()
     cur_month = month_key(today)
@@ -1770,6 +1864,27 @@ def run(cfg: RunConfig) -> int:
         current_entries = update_month_sectors(
             client, store, state, cfg, month,
             [s.id for s in sectors], today, budget, checkpoints)
+
+    # 1ب) شهر معين مختار يدويًا (تجربة/استكمال): مركّب ذلك الشهر
+    #     للقطاعات المختارة أو الكل، ثم مقاطعه مقابل السابق ومقاطع
+    #     الشهر التالي مقابله إن وُجد ملفاهما. لا latest ولا backfill،
+    #     فلا تُمس بيانات شهور أخرى.
+    if cfg.mode == "month":
+        month = validate_month_choice(cfg.month, today)
+        sector_ids = [s.id for s in sectors]
+        update_month_sectors(client, store, state, cfg, month,
+                             sector_ids, today, budget, checkpoints)
+        only = sector_ids if cfg.sector_ids else None
+        update_pair_transects(store, cfg, month, shift_month(month, -1),
+                              today, only)
+        nxt = shift_month(month, 1)
+        if nxt <= cur_month:
+            update_pair_transects(store, cfg, nxt, month, today, only)
+        # مقاطع الشهر الحالي مقابل الشهر المختار (ما تعرضه الواجهة
+        # عند اختيار هذا الشهر للمقارنة)
+        if month < cur_month and month != shift_month(cur_month, -1):
+            update_pair_transects(store, cfg, cur_month, month,
+                                  today, only)
 
     # 2) أحدث مشهد صالح لكل قطاع (فقط عند مرور جديد صالح)
     if cfg.mode in ("weekly", "latest", "all"):
@@ -1820,37 +1935,7 @@ def run(cfg: RunConfig) -> int:
 
     # 4) مقاطع NSM وملخصها: الشهر الحالي مقابل السابق
     if cfg.mode in ("weekly", "all") and not cfg.sector_ids:
-        cur_meta = store.load_month(cur_month) or {}
-        prev_meta = store.load_month(prev_month) or {}
-        cur_sectors = dict(cur_meta.get("sectors") or {})
-        prev_sectors = prev_meta.get("sectors") or {}
-        all_rows: list[list[Any]] = []
-        cur_start, _ = month_bounds(cur_month)
-        prev_start, prev_end = month_bounds(prev_month)
-        cur_end = min(month_bounds(cur_month)[1], today)
-        days_between = ((cur_start + (cur_end - cur_start) / 2)
-                        - (prev_start + (prev_end - prev_start) / 2)).days
-        for idx, sector in enumerate(SECTORS):
-            entry_cur = cur_sectors.get(sector.id)
-            entry_prev = prev_sectors.get(sector.id)
-            if not entry_cur or not entry_prev:
-                continue
-            if entry_cur.get("status") == "invalid" or \
-                    entry_prev.get("status") == "invalid":
-                continue
-            rows = compute_transects(idx, sector, entry_cur, entry_prev,
-                                     cfg.resolution)
-            if rows:
-                all_rows.extend(rows)
-                entry_cur["nsm"] = nsm_summary(rows, days_between)
-        if all_rows:
-            write_json_if_changed(
-                store.transects_path(cur_month, prev_month),
-                {"currentMonth": cur_month, "comparisonMonth": prev_month,
-                 "spacingM": TRANSECT_STEP_M, "transects": all_rows})
-            store.save_month(cur_month,
-                             month_payload(cur_month, today, cur_sectors))
-            log(f"مقاطع NSM: {len(all_rows)} مقطعًا")
+        update_pair_transects(store, cfg, cur_month, prev_month, today)
 
     # 5) تقليم الأرشيف + الفهرس + الحالة
     removed = store.prune(today)
@@ -1866,10 +1951,13 @@ def run(cfg: RunConfig) -> int:
 def dry_run(client: StacClient, cfg: RunConfig, sectors: list[Sector],
             today: date, state: State) -> int:
     """فحص STAC خفيف: بحث وفرز بيانات وصفية فقط، بلا تحميل وبلا كتابة."""
-    cur = month_key(today)
-    start, _ = month_bounds(cur)
+    month = validate_month_choice(cfg.month, today) \
+        if cfg.mode == "month" else (cfg.month or month_key(today))
+    start, month_end = month_bounds(month)
+    end = min(month_end, today)
+    log(f"[dry-run] الشهر={month} من {start} إلى {end}")
     for sector in sectors:
-        items = client.search(list(sector.bbox), start, today)
+        items = client.search(list(sector.bbox), start, end)
         triaged = triage_items(items, sector, state.rejected(sector.id))
         ok = [t for t in triaged if t.ok]
         chosen = select_monthly_scenes([t.item for t in ok], sector)
@@ -1889,11 +1977,13 @@ def parse_args(argv: Optional[list[str]] = None) -> RunConfig:
         description="تحديث بيانات خط شاطئ الساحل المصري من Sentinel-2")
     parser.add_argument("--mode", default="weekly",
                         choices=["weekly", "current-month", "latest",
-                                 "backfill", "all"],
-                        help="weekly: شهر حالي + latest + استكمال أرشيف محدود")
+                                 "backfill", "month", "all"],
+                        help="weekly: شهر حالي + latest + استكمال أرشيف "
+                             "محدود؛ month: شهر معين بـ --month")
     parser.add_argument("--sector", action="append", dest="sectors",
                         help="معرّف قطاع (قابل للتكرار)؛ الافتراضي الكل")
-    parser.add_argument("--month", help="شهر YYYY-MM لوضع current-month")
+    parser.add_argument("--month",
+                        help="شهر YYYY-MM (مثال 2026-01) لوضع month")
     parser.add_argument("--max-backfill-sector-months", type=int, default=7,
                         help="حد آمن لاستكمال الأرشيف لكل تشغيل (افتراضي 7)")
     parser.add_argument("--time-budget-min", type=float, default=240.0,
@@ -1915,6 +2005,13 @@ def parse_args(argv: Optional[list[str]] = None) -> RunConfig:
         if unknown:
             parser.error(f"قطاعات غير معروفة: {unknown}\n"
                          f"المتاح: {sorted(SECTORS_BY_ID)}")
+    if args.mode == "month":
+        try:
+            validate_month_choice(args.month, cairo_today())
+        except ValueError as exc:
+            parser.error(str(exc))
+    elif args.month and args.mode != "current-month":
+        parser.error("--month يُستخدم مع --mode month فقط")
     return RunConfig(
         mode=args.mode, sector_ids=args.sectors, month=args.month,
         max_backfill_sector_months=args.max_backfill_sector_months,

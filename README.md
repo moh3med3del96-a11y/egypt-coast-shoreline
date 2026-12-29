@@ -85,6 +85,14 @@ Landsat ولا Sentinel-1 SAR.
   حساب شهر نهائي. عند أول تشغيل على أرشيف فارغ سيستغرق استكمال
   12 شهرًا عدة أسابيع بالإعداد الافتراضي؛ يمكن تسريعه بتشغيل يدوي
   `backfill` بحد أعلى وميزانية وقت أكبر.
+- شهر معين للتجربة أو الاستكمال الفوري: وضع `month` مع
+  `--month YYYY-MM` (مثال `2026-01`) يحسب مركّب ذلك الشهر بنفس
+  المنهجية وبوابة الجودة، لقطاع واحد بـ `--sector` أو لكل القطاعات
+  دونها، ويكتب `data/months/YYYY-MM.json` ويحدّث `data/index.json`
+  ومقاطع NSM المرتبطة (الشهر مقابل سابقه، والتالي مقابله، والحالي
+  مقابل المختار) دون تشغيل `latest` أو `backfill` ودون مساس ببيانات
+  شهور أخرى. الشهر يجب أن يكون داخل أرشيف آخر 12 شهرًا وغير
+  مستقبلي، وإلا رُفض قبل أي تحميل.
 
 ### أحدث مشهد صالح وcascade ملء الفجوات
 
@@ -164,7 +172,8 @@ sectors[], coverage, settings, coordinateEncoding` حيث:
   cloudShadowPct, validCoveragePct, gapCount, unfilledGapLengthM,
   uncertaintyM}}}` ملخص فقط؛ التفاصيل في `latest.json`.
 - `transects`: `{"YYYY-MM__YYYY-MM": "data/transects/YYYY-MM__YYYY-MM.json"}`
-  للشهر الحالي مقابل السابق إن وُجد الملف.
+  لكل ملفات المقاطع الموجودة داخل الأرشيف (الحالي مقابل السابق،
+  والحالي مقابل شهر مختار يدويًا إن حُسب).
 - `sectors[]`: `{anchor, bbox, id, km, mid, name}` بترتيب الساحل
   غربًا إلى شرقًا (فهرس القطاع في ملف المقاطع هو موضعه هنا).
 - `coverage`: عدّ حالات قطاعات الشهر الحالي
@@ -283,6 +292,10 @@ python scripts/update_data.py --mode current-month --sector rashid-burullus
 python scripts/update_data.py --mode latest --sector arish-rafah
 python scripts/update_data.py --mode backfill --max-backfill-sector-months 14
 
+# شهر معين للتجربة: قطاع واحد أو الكل دون --sector
+python scripts/update_data.py --mode month --month 2026-01 --sector burullus-damietta
+python scripts/update_data.py --mode month --month 2026-01 --dry-run --sector burullus-damietta
+
 # استئناف بعد انقطاع (يتخطى قطاعات checkpoint اليوم نفسه)
 python scripts/update_data.py --mode weekly --resume
 ```
@@ -311,7 +324,8 @@ python scripts/update_data.py --mode weekly --resume
 التشغيل:
 
 - `update-data.yml`: كل اثنين 03:17 UTC، ويدويًا من تبويب Actions
-  مع خيارات الوضع والقطاع وحد الأرشيف وميزانية الوقت. صلاحية
+  مع خيارات الوضع والشهر (`YYYY-MM` لوضع `month`) والقطاع وحد
+  الأرشيف وميزانية الوقت. صلاحية
   `contents: write`، و`concurrency` يمنع تداخل تشغيلين دون إلغاء
   الجاري. **commit فقط إن تغيّرت `data/` فعلًا**؛ الكتابة نفسها
   تتجاهل تغيّر الطوابع الزمنية وحده، فلا commit أسبوعي فارغ.
