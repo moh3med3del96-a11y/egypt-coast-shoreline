@@ -1,0 +1,74 @@
+name: Deploy GitHub Pages
+
+# نشر رسمي عبر GitHub Actions (upload-pages-artifact + deploy-pages).
+# يُشغَّل عند:
+#   * push على main من مستخدم حقيقي (تعديل الواجهة مثلًا)
+#   * يدويًا من تبويب Actions
+#   * استدعاء من update-data.yml بعد commit البيانات
+#     (push بـ GITHUB_TOKEN لا يُطلق workflows، فالاستدعاء المباشر
+#      هو ما يمنع تعارض/فوات النشر بعد تحديث البيانات)
+# إعداد مرة واحدة في المستودع: Settings -> Pages -> Source:
+# "GitHub Actions". انظر README.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "data/**"        # تحديثات البيانات ينشرها update-data.yml بنفسه
+      - "scripts/**"
+      - "tests/**"
+      - "README.md"
+      - ".github/workflows/update-data.yml"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# نشر واحد في كل مرة، دون إلغاء نشر جارٍ
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      # تجميع الموقع من جذر المستودع: الواجهة + data/ فقط،
+      # دون scripts/tests/workflows/checkpoints
+      - name: Stage site
+        run: |
+          mkdir -p _site
+          rsync -a \
+            --exclude ".git" \
+            --exclude ".github" \
+            --exclude "scripts" \
+            --exclude "tests" \
+            --exclude ".checkpoints" \
+            --exclude "_site" \
+            --exclude "requirements.txt" \
+            --exclude ".gitignore" \
+            ./ _site/
+          test -f _site/index.html || { echo "index.html غير موجود في الجذر"; exit 1; }
+          echo "حجم الموقع:"; du -sh _site
+
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
