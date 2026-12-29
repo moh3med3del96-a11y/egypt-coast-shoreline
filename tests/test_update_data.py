@@ -169,8 +169,16 @@ class TestExtractionSynthetic(unittest.TestCase):
         sector = ud.SECTORS_BY_ID["burullus-damietta"]
         grid = ud.SectorGrid(sector, resolution=50)
         ndwi = np.full((grid.height, grid.width), -0.5, dtype="float32")
-        # النصف الشمالي (صفوف علوية) بحر
-        ndwi[: grid.height // 2, :] = 0.5
+        # البحر شمال الخط المرجعي المفصل (lat أكبر من lat المرجع عند lon)
+        cols = np.arange(grid.width)
+        rows = np.arange(grid.height)
+        xs = grid.transform.c + (cols + 0.5) * grid.transform.a
+        ys = grid.transform.f + (rows + 0.5) * grid.transform.e
+        lon_grid, lat_grid = grid.to_lonlat.transform(
+            *np.meshgrid(xs, ys))
+        ref_lon = [pt[0] for pt in sector.reference]
+        ref_lat = [pt[1] for pt in sector.reference]
+        ndwi[lat_grid > np.interp(lon_grid, ref_lon, ref_lat)] = 0.5
         # بحيرة داخلية في الجنوب
         h, w = grid.height, grid.width
         ndwi[int(h * 0.75):int(h * 0.85), int(w * 0.4):int(w * 0.6)] = 0.5
@@ -179,9 +187,8 @@ class TestExtractionSynthetic(unittest.TestCase):
         self.assertTrue(ext.lines_utm)
         # لا مقطع حول البحيرة (جنوبًا بعيدًا عن المرجعي)
         for line in ext.lines_utm:
-            self.assertTrue(ud._is_seaward(line.representative_point(), grid)
-                            or abs(line.centroid.y - grid.ref_utm.centroid.y)
-                            < ud.STRIP_HALF_WIDTH_M)
+            self.assertLess(line.distance(grid.ref_utm),
+                            ud.STRIP_HALF_WIDTH_M)
 
     def test_transect_nsm_sign(self):
         sector = ud.SECTORS_BY_ID["bardawil-arish"]
@@ -243,6 +250,19 @@ class TestExtractionSynthetic(unittest.TestCase):
                                 for r in saved["transects"]))
             dec_after = store.load_month("2026-12")["sectors"][sector_id]
             self.assertEqual(dec_after["nsm"]["medianM"], -2.0)
+
+    def test_reference_covers_published_december_lines(self):
+        """المرجع المفصل يجب أن يغطي خطوط ديسمبر المنشورة؛ مرجع
+        anchor/mid التقريبي كان يبعد كيلومترات ففشلت بوابة الجودة."""
+        import json
+        data = json.loads((SCRIPT.parent.parent / "data" / "months"
+                           / "2026-12.json").read_text())
+        for sector in ud.SECTORS:
+            grid = ud.SectorGrid(sector, resolution=50)
+            lines = [grid.line_from_lonlat(ud.decode_line(x))
+                     for x in data["sectors"][sector.id]["lines"]]
+            ratio, _gaps, _samples = ud.assess_gaps(lines, grid, "x")
+            self.assertGreater(ratio, 0.85, sector.id)
 
 
 if __name__ == "__main__":
