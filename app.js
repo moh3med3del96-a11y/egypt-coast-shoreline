@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const COLORS={current:'#14507a',comparison:'#c2512c',latest:'#a87b00',uploaded:'#7b2d8b',pink:'#d6336c',gap:'#6b7280',red:'#c0392b',green:'#2e7d4f'};
-const state={index:null,current:null,comparison:null,latest:null,transects:null,comparisonId:null,sectorId:'',uploaded:null,uploadTarget:'current',uploadTransects:[],drawMode:false,reportBbox:null,reportTransects:[],reportHidden:new Set(),reportHits:[],reportKey:'',tileCache:new Map(),view:{lon:29.7,lat:31.25,zoom:7}};
+const state={index:null,current:null,comparison:null,latest:null,transects:null,comparisonId:null,sectorId:'',uploaded:null,uploadTarget:'current',uploadTransects:[],drawMode:false,reportBbox:null,reportTransects:[],reportHidden:new Set(),reportHits:[],reportKey:'',reportComputedKey:'',reportRenderSeq:0,reportImgCache:new Map(),tileCache:new Map(),view:{lon:29.7,lat:31.25,zoom:7}};
 const canvas=$('mapCanvas'),ctx=canvas.getContext('2d');
 let raf=0,drag=null,pointers=new Map(),pinch=null,drawRect=null;
 
@@ -120,7 +120,7 @@ async function downloadGeo(){let features=[...datasetFeatures(state.current,'cur
  if(state.uploaded)for(const line of state.uploaded.lines)features.push({type:'Feature',properties:{layer:'uploaded',date:$('uploadDate').value||null},geometry:{type:'LineString',coordinates:line}});
  download('egypt-coast-shoreline.geojson',JSON.stringify({type:'FeatureCollection',features}))}
 
-function loadImage(url){return new Promise((res,rej)=>{const i=new Image();i.crossOrigin='anonymous';i.onload=()=>res(i);i.onerror=rej;i.src=url})}
+function loadImage(url){if(state.reportImgCache.has(url))return state.reportImgCache.get(url);const pr=new Promise((res,rej)=>{const i=new Image();i.crossOrigin='anonymous';i.onload=()=>res(i);i.onerror=rej;i.src=url});state.reportImgCache.set(url,pr);return pr}
 async function drawReportTiles(c,rect,bbox){const z=Math.max(5,Math.min(16,Math.floor(Math.log2(rect.w*360/(256*(bbox[2]-bbox[0]))))));const a=merc(bbox[0],bbox[3],z),b=merc(bbox[2],bbox[1],z),sx=rect.w/(b[0]-a[0]),sy=rect.h/(b[1]-a[1]),s=Math.max(sx,sy),ox=rect.x+(rect.w-(b[0]-a[0])*s)/2,oy=rect.y+(rect.h-(b[1]-a[1])*s)/2;
  c.save();c.beginPath();c.rect(rect.x,rect.y,rect.w,rect.h);c.clip();c.fillStyle='#cfdee6';c.fillRect(rect.x,rect.y,rect.w,rect.h);
  const x0=Math.floor(a[0]/256),x1=Math.floor(b[0]/256),y0=Math.floor(a[1]/256),y1=Math.floor(b[1]/256),jobs=[];
@@ -129,17 +129,23 @@ async function drawReportTiles(c,rect,bbox){const z=Math.max(5,Math.min(16,Math.
 function reportLine(c,proj,line,color,width,dash=[]){c.save();c.strokeStyle=color;c.lineWidth=width;c.setLineDash(dash);c.lineJoin='round';c.beginPath();let started=false;for(const p of line){const q=proj(p[0],p[1]);if(!started){c.moveTo(q[0],q[1]);started=true}else c.lineTo(q[0],q[1])}c.stroke();c.restore()}
 function wrapText(c,text,x,y,maxW,lineH,maxLines=3){const words=String(text||'—').split(/\s+/);let line='',lines=[];for(const w of words){const t=line?line+' '+w:w;if(c.measureText(t).width>maxW&&line){lines.push(line);line=w}else line=t}if(line)lines.push(line);lines=lines.slice(0,maxLines);lines.forEach((l,i)=>c.fillText(l,x,y+i*lineH));return lines.length}
 function transectKey(t){return t.sectorId+'|'+t.chainM+'|'+t.mid[0].toFixed(5)+','+t.mid[1].toFixed(5)}
+function updateReportCounts(visible,total){$('transectCount').textContent=`ظاهر ${visible} من ${total} قطاعًا`;
+ $('reportStatus').textContent=total?(visible<total?`المخفي ${total-visible} قطاعًا، لا يظهر في التقرير ولا يدخل ملخصه.`:'كل قطاعات القياس داخل المربع ظاهرة في التقرير.'):'لا توجد قطاعات قياس كافية داخل المربع.'}
 async function renderReport(final=false){const bbox=state.reportBbox;if(!bbox)return;const spacing=Math.max(50,Math.min(2000,+$('reportSpacing').value||200));
- const key=bbox.map(v=>v.toFixed(5)).join(',')+'|'+spacing+'|'+state.comparisonId;if(key!==state.reportKey){state.reportKey=key;state.reportHidden=new Set()}
+ const seq=++state.reportRenderSeq;
+ const key=bbox.map(v=>v.toFixed(5)).join(',')+'|'+spacing+'|'+state.comparisonId;if(key!==state.reportKey){state.reportKey=key;state.reportHidden=new Set();state.reportComputedKey=''}
  if($('reportLatest').checked)await ensureLatest();
- state.reportTransects=computeTransects(state.current,state.comparison,spacing,bbox);
+ if(seq!==state.reportRenderSeq)return;
+ if(state.reportComputedKey!==key)state.reportTransects=computeTransects(state.current,state.comparison,spacing,bbox);
  let visibleTransects=state.reportTransects.filter(t=>!state.reportHidden.has(transectKey(t)));
+ updateReportCounts(visibleTransects.length,state.reportTransects.length);
  let st=stats(visibleTransects);const cv=$('reportCanvas'),c=cv.getContext('2d'),W=cv.width,H=cv.height;
  c.fillStyle='#fff';c.fillRect(0,0,W,H);c.strokeStyle='#33505e';c.lineWidth=3;c.strokeRect(18,18,W-36,H-36);c.lineWidth=1;c.strokeRect(28,28,W-56,H-56);
  const cart={x:W-520,y:42,w:478,h:H-84},map={x:42,y:42,w:W-520-58,h:H-84};
  const tp=await drawReportTiles(c,map,bbox);
- state.reportTransects=state.reportTransects.filter(t=>{const q=tp.project(t.mid[0],t.mid[1]);return q[0]>=map.x&&q[0]<=map.x+map.w&&q[1]>=map.y&&q[1]<=map.y+map.h});
- visibleTransects=state.reportTransects.filter(t=>!state.reportHidden.has(transectKey(t)));st=stats(visibleTransects);
+ if(seq!==state.reportRenderSeq)return;
+ if(state.reportComputedKey!==key){state.reportTransects=state.reportTransects.filter(t=>{const q=tp.project(t.mid[0],t.mid[1]),n=t.seaNormal||[0,1],lx=q[0]+n[0]*74,ly=q[1]-n[1]*74;return q[0]>=map.x&&q[0]<=map.x+map.w&&q[1]>=map.y&&q[1]<=map.y+map.h&&lx>=map.x+4&&lx<=map.x+map.w-4&&ly>=map.y+4&&ly<=map.y+map.h-4});state.reportComputedKey=key}
+ visibleTransects=state.reportTransects.filter(t=>!state.reportHidden.has(transectKey(t)));st=stats(visibleTransects);updateReportCounts(visibleTransects.length,state.reportTransects.length);
  c.strokeStyle='#33505e';c.lineWidth=2;c.strokeRect(map.x,map.y,map.w,map.h);
  c.save();c.beginPath();c.rect(map.x,map.y,map.w,map.h);c.clip();
  for(const item of allLines(state.comparison))reportLine(c,tp.project,item.line,COLORS.comparison,3.2);
@@ -147,13 +153,14 @@ async function renderReport(final=false){const bbox=state.reportBbox;if(!bbox)re
  if($('reportLatest').checked&&state.latest){for(const item of allLines(state.latest))reportLine(c,tp.project,item.line,COLORS.latest,2.8,[10,7]);
   for(const sec of Object.values(state.latest.sectors))for(const f of sec.filledSegments||[])if(f.sourceType==='monthly_composite')reportLine(c,tp.project,f._line,COLORS.pink,2.8,[6,5])}
  if($('reportUploaded').checked&&state.uploaded)for(const line of state.uploaded.lines)reportLine(c,tp.project,line,COLORS.uploaded,3,[14,5,4,5]);
- const labelStep=Math.max(1,Math.ceil(visibleTransects.length/42));let visibleIndex=0;state.reportHits=[];
+ const labelFont=visibleTransects.length>140?12:visibleTransects.length>70?15:19;let visibleIndex=0;state.reportHits=[];
  state.reportTransects.forEach(t=>{const p=tp.project(t.mid[0],t.mid[1]);if(p[0]<map.x||p[0]>map.x+map.w||p[1]<map.y||p[1]>map.y+map.h)return;const n=t.seaNormal||[0,1],len=54,end=[p[0]+n[0]*len,p[1]-n[1]*len],hidden=state.reportHidden.has(transectKey(t)),color=t.nsmM<0?COLORS.red:COLORS.green;
-  if(!final)state.reportHits.push({key:transectKey(t),x1:p[0],y1:p[1],x2:end[0],y2:end[1]});
+  const labelOff=visibleTransects.length>46?(visibleIndex%2?46:20):20;
+  if(!final)state.reportHits.push({key:transectKey(t),x1:p[0],y1:p[1],x2:end[0]+n[0]*labelOff,y2:end[1]-n[1]*labelOff});
   if(hidden){if(final)return;c.save();c.strokeStyle='rgba(107,114,128,.55)';c.lineWidth=2;c.setLineDash([5,5]);c.beginPath();c.moveTo(p[0],p[1]);c.lineTo(end[0],end[1]);c.stroke();c.setLineDash([]);c.strokeStyle='rgba(107,114,128,.8)';c.lineWidth=2.4;c.beginPath();c.moveTo(end[0]-7,end[1]-7);c.lineTo(end[0]+7,end[1]+7);c.moveTo(end[0]+7,end[1]-7);c.lineTo(end[0]-7,end[1]+7);c.stroke();c.restore();return}
-  const i=visibleIndex++;
+  visibleIndex++;
   c.save();c.strokeStyle=color;c.lineWidth=3;c.beginPath();c.moveTo(p[0],p[1]);c.lineTo(end[0],end[1]);c.stroke();
-  if(i%labelStep===0){c.font='bold 19px Tahoma,Arial';c.textAlign='center';c.lineWidth=5;c.strokeStyle='rgba(255,255,255,.92)';const label=fmt(t.nsmM,1)+' م';c.strokeText(label,end[0]+n[0]*18,end[1]-n[1]*18);c.fillStyle=color;c.fillText(label,end[0]+n[0]*18,end[1]-n[1]*18)}c.restore()});
+  c.font='bold '+labelFont+'px Tahoma,Arial';c.textAlign='center';c.lineWidth=5;c.strokeStyle='rgba(255,255,255,.92)';const label=fmt(t.nsmM,1)+' م';c.strokeText(label,end[0]+n[0]*labelOff,end[1]-n[1]*labelOff);c.fillStyle=color;c.fillText(label,end[0]+n[0]*labelOff,end[1]-n[1]*labelOff);c.restore()});
  c.restore();
  // north arrow
  c.save();c.fillStyle='rgba(255,255,255,.92)';c.strokeStyle='#33505e';c.fillRect(map.x+16,map.y+16,58,72);c.strokeRect(map.x+16,map.y+16,58,72);c.fillStyle='#123f57';c.font='bold 24px Tahoma';c.textAlign='center';c.fillText('↑',map.x+45,map.y+48);c.font='bold 17px Tahoma';c.fillText('شمال',map.x+45,map.y+76);c.restore();
@@ -172,14 +179,13 @@ async function renderReport(final=false){const bbox=state.reportBbox;if(!bbox)re
  // cartouche
  c.save();c.strokeStyle='#33505e';c.lineWidth=2;c.strokeRect(cart.x,cart.y,cart.w,cart.h);c.fillStyle='#175d7d';c.fillRect(cart.x,cart.y,cart.w,62);c.fillStyle='#fff';c.font='bold 27px Tahoma';c.textAlign='center';c.fillText('تقرير مقارنة خط الشاطئ',cart.x+cart.w/2,cart.y+42);
  const sectorsIn=[...new Set(visibleTransects.map(t=>t.sectorId))],unc=Math.max(0,...sectorsIn.map(id=>sectorMeta(state.current,id)?.uncertaintyM||sectorMeta(state.current,id)?.meta.uncertaintyM||0));
- const rows=[['عنوان التقرير',$('reportTitle').value||'مقارنة خط الشاطئ'],['اسم المنطقة',$('reportArea').value||'—'],['الجهة',$('reportAuthority').value||'—'],['الشهر الحالي',state.current.labelAr],['شهر المقارنة',state.comparison.labelAr],['آخر استخراج',$('reportLatest').checked?'مُظهر على الخريطة':'غير مُظهر'],['قطاعات القياس الظاهرة',visibleTransects.length+' من '+state.reportTransects.length],['الملخص محسوب من',state.reportHidden.size?'القطاعات الظاهرة فقط':'كل القطاعات داخل المربع'],['متوسط التغير',st?fmt(st.mean,1)+' م':'—'],['الوسيط',st?fmt(st.median,1)+' م':'—'],['أكبر نحر',st?fmt(st.min,1)+' م':'—'],['أكبر ترسيب',st?fmt(st.max,1)+' م':'—'],['عدم اليقين','± '+unc+' م'],['تاريخ الإصدار',new Date().toISOString().slice(0,10)],['إعداد','—'],['اعتماد','—']];
+ const rows=[['عنوان التقرير',$('reportTitle').value||'مقارنة خط الشاطئ'],['اسم المنطقة',$('reportArea').value||'—'],['الجهة',$('reportAuthority').value||'—'],['الشهر الحالي',state.current.labelAr],['شهر المقارنة',state.comparison.labelAr],['آخر استخراج',$('reportLatest').checked?'مُظهر على الخريطة':'غير مُظهر'],['عدد قطاعات القياس الظاهرة',visibleTransects.length+' من '+state.reportTransects.length],['الملخص محسوب من',state.reportHidden.size?'القطاعات الظاهرة فقط':'كل القطاعات داخل المربع'],['متوسط التغير',st?fmt(st.mean,1)+' م':'—'],['الوسيط',st?fmt(st.median,1)+' م':'—'],['أكبر نحر',st?fmt(st.min,1)+' م':'—'],['أكبر ترسيب',st?fmt(st.max,1)+' م':'—'],['عدم اليقين','± '+unc+' م'],['تاريخ الإصدار',new Date().toISOString().slice(0,10)],['إعداد','—'],['اعتماد','—']];
  let y=cart.y+62;const rowH=(cart.h-62)/rows.length;
  rows.forEach((r,i)=>{c.fillStyle=i%2?'#fff':'#eef3f5';c.fillRect(cart.x,y,cart.w,rowH);c.strokeStyle='#b9c6cd';c.lineWidth=1;c.strokeRect(cart.x,y,cart.w,rowH);c.strokeRect(cart.x+cart.w*.56,y,cart.w*.44,rowH);
   c.fillStyle='#123f57';c.font='bold 19px Tahoma';c.textAlign='right';wrapText(c,r[0],cart.x+cart.w-12,y+rowH/2+7,cart.w*.4,22,2);
   c.fillStyle='#17212b';c.font='18px Tahoma';wrapText(c,r[1],cart.x+cart.w*.54,y+rowH/2+7,cart.w*.5,22,2);y+=rowH});
  c.restore();
- $('transectCount').textContent=`ظاهر ${visibleTransects.length} من ${state.reportTransects.length} قطاعًا`;
- $('reportStatus').textContent=state.reportTransects.length?(state.reportHidden.size?`المخفي ${state.reportHidden.size} قطاعًا، لا يظهر في التقرير ولا يدخل ملخصه.`:'كل قطاعات القياس داخل المربع ظاهرة في التقرير.'):'لا توجد قطاعات قياس كافية داخل المربع.'}
+ updateReportCounts(visibleTransects.length,state.reportTransects.length)}
 function canvasPdfBlob(cv){const data=cv.toDataURL('image/jpeg',.92),bin=atob(data.split(',')[1]),bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
  const enc=new TextEncoder(),parts=[],offsets=[];let len=0;const add=x=>{const b=typeof x==='string'?enc.encode(x):x;parts.push(b);len+=b.length};
  add('%PDF-1.4\n');const obj=(n,body)=>{offsets[n]=len;add(`${n} 0 obj\n`);add(body);add('\nendobj\n')};
@@ -231,7 +237,7 @@ $('closeReportBtn').onclick=()=>$('reportModal').hidden=true;
 $('renderReportBtn').onclick=()=>renderReport();
 $('downloadPdfBtn').onclick=async()=>{await renderReport(true);const a=document.createElement('a');a.href=URL.createObjectURL(canvasPdfBlob($('reportCanvas')));a.download='shoreline-report.pdf';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);await renderReport()};
 function segDist(px,py,h){const dx=h.x2-h.x1,dy=h.y2-h.y1,l2=dx*dx+dy*dy||1;let t=((px-h.x1)*dx+(py-h.y1)*dy)/l2;t=Math.max(0,Math.min(1,t));return Math.hypot(px-(h.x1+t*dx),py-(h.y1+t*dy))}
-$('reportCanvas').addEventListener('click',e=>{const cv=$('reportCanvas'),r=cv.getBoundingClientRect(),x=(e.clientX-r.left)*cv.width/r.width,y=(e.clientY-r.top)*cv.height/r.height;let best=null,bd=30;for(const h of state.reportHits){const d=segDist(x,y,h);if(d<bd){bd=d;best=h}}if(!best)return;if(state.reportHidden.has(best.key))state.reportHidden.delete(best.key);else state.reportHidden.add(best.key);renderReport()});
+$('reportCanvas').addEventListener('click',e=>{const cv=$('reportCanvas'),r=cv.getBoundingClientRect(),x=(e.clientX-r.left)*cv.width/r.width,y=(e.clientY-r.top)*cv.height/r.height;let best=null,bd=46;for(const h of state.reportHits){const d=segDist(x,y,h);if(d<bd){bd=d;best=h}}if(!best)return;if(state.reportHidden.has(best.key))state.reportHidden.delete(best.key);else state.reportHidden.add(best.key);renderReport()});
 $('showAllTransectsBtn').onclick=()=>{state.reportHidden.clear();renderReport()};
 $('hideAllTransectsBtn').onclick=()=>{state.reportHidden=new Set(state.reportTransects.map(transectKey));renderReport()};
 $('invertTransectsBtn').onclick=()=>{const next=new Set();for(const t of state.reportTransects){const k=transectKey(t);if(!state.reportHidden.has(k))next.add(k)}state.reportHidden=next;renderReport()};
