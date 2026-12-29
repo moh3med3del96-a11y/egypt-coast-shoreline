@@ -96,7 +96,20 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             git commit -m "data: weekly shoreline update $(date -u +%F)"
-            git push
+            # قد يصل commit جديد إلى main أثناء تشغيل الـ pipeline
+            # (رفع يدوي مثلًا) فيُرفض الـ push؛ أعد المزامنة وحاول مجددًا
+            for attempt in 1 2 3; do
+              if git push origin HEAD:main; then
+                break
+              fi
+              if [ "$attempt" = "3" ]; then
+                echo "فشل push البيانات بعد 3 محاولات."
+                exit 1
+              fi
+              echo "push مرفوض (محاولة $attempt) — مزامنة مع main وإعادة المحاولة."
+              git fetch origin main
+              git rebase origin/main
+            done
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
