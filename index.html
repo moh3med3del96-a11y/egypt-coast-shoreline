@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>خط شاطئ الساحل المصري – السلوم إلى رفح</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <h1>خط شاطئ الساحل المصري – السلوم إلى رفح</h1>
+  <div class="toolbar">
+    <button id="fullCoastBtn" type="button">عرض الساحل كامل</button>
+    <button id="drawReportBtn" type="button">رسم مربع للتقرير</button>
+    <button id="previewReportBtn" type="button" class="primary">معاينة التقرير</button>
+    <button id="downloadGeoBtn" type="button">تنزيل GeoJSON</button>
+  </div>
+</header>
+<main class="layout">
+  <section class="map-wrap" aria-label="خريطة خط الشاطئ">
+    <canvas id="mapCanvas"></canvas>
+    <div class="north-box">↑<span>شمال</span></div>
+    <div class="map-controls" aria-label="أدوات الخريطة">
+      <button id="zoomInBtn" type="button" aria-label="تكبير">+</button>
+      <button id="zoomOutBtn" type="button" aria-label="تصغير">−</button>
+    </div>
+    <div id="mapStatus" class="map-status">جارٍ تحميل البيانات…</div>
+    <div id="mapLegend" class="map-legend"></div>
+    <div class="attribution">Esri World Imagery</div>
+    <div id="drawHint" class="draw-hint" hidden>اسحب على الخريطة لرسم مربع التقرير، أو اضغط إلغاء.</div>
+  </section>
+  <aside class="panel">
+    <section class="panel-section">
+      <h2>المقارنة</h2>
+      <div class="field"><span>الشهر الحالي</span><strong id="currentMonthLabel">—</strong></div>
+      <label class="field"><span>شهر المقارنة</span><select id="comparisonMonth"></select></label>
+    </section>
+    <section class="panel-section">
+      <h2>الطبقات</h2>
+      <label class="check"><input type="checkbox" id="layerCurrent" checked><i class="sw current"></i>Composite الشهر الحالي</label>
+      <label class="check"><input type="checkbox" id="layerComparison" checked><i class="sw comparison"></i>Composite شهر المقارنة</label>
+      <label class="check"><input type="checkbox" id="layerLatest"><i class="sw latest"></i>آخر استخراج Sentinel-2</label>
+      <label class="check"><input type="checkbox" id="layerChange"><i class="sw change"></i>النحر والترسيب</label>
+      <label class="check"><input type="checkbox" id="layerGaps" checked><i class="sw gap"></i>الفجوات والأجزاء المملوءة</label>
+      <div class="legend-note">الأحمر سالب والأخضر موجب، والقيم داخل عدم اليقين ما لم يذكر غير ذلك في بيانات القطاع.</div>
+    </section>
+    <section class="panel-section">
+      <h2>مقارنة ملف مرفوع</h2>
+      <label class="file-btn">اختيار ملف GeoJSON<input id="uploadGeo" type="file" accept=".geojson,.json,application/geo+json,application/json"></label>
+      <div id="uploadName" class="small">لم يتم اختيار ملف</div>
+      <label class="field"><span>تاريخ الخط المرفوع</span><input id="uploadDate" type="date"></label>
+      <div class="segmented" role="group" aria-label="هدف المقارنة">
+        <button type="button" id="compareCurrentBtn" class="active">مع الشهر الحالي</button>
+        <button type="button" id="compareLatestBtn">مع آخر استخراج</button>
+      </div>
+      <div id="uploadSummary" class="small"></div>
+      <button id="removeUploadBtn" type="button" disabled>إزالة الخط المرفوع</button>
+    </section>
+    <section class="panel-section grow">
+      <h2>بيانات القطاع</h2>
+      <label class="field"><span>القطاع</span><select id="sectorSelect"><option value="">اختر قطاعًا</option></select></label>
+      <div id="sectorDetails" class="details">اختر قطاعًا من الخريطة أو القائمة.</div>
+    </section>
+  </aside>
+</main>
+
+<div id="reportModal" class="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-head"><h2>تقرير المنطقة المحددة</h2><button id="closeReportBtn" type="button">إغلاق</button></div>
+    <div class="report-form">
+      <label>اسم المنطقة<input id="reportArea" type="text"></label>
+      <label>عنوان التقرير<input id="reportTitle" type="text"></label>
+      <label>الجهة<input id="reportAuthority" type="text"></label>
+      <label>مسافة قطاعات القياس (م)<input id="reportSpacing" type="number" min="50" max="2000" step="50" value="200"></label>
+      <label class="check"><input type="checkbox" id="reportLatest">إظهار آخر استخراج</label>
+      <label class="check"><input type="checkbox" id="reportUploaded">إظهار الخط المرفوع</label>
+      <button id="renderReportBtn" type="button">تحديث المعاينة</button>
+      <button id="downloadPdfBtn" type="button">تنزيل PDF</button>
+    </div>
+    <div class="report-preview-wrap"><canvas id="reportCanvas" width="1754" height="1240"></canvas></div>
+    <div id="reportStatus" class="small"></div>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

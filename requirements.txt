@@ -1,0 +1,7 @@
+# خفيف قدر الإمكان: لا pystac-client (بحث STAC بـ requests مباشرة)
+# ولا scikit-image/scipy (استخراج الحدود بـ rasterio/GDAL polygonize)
+numpy>=1.26,<3
+requests>=2.31,<3
+rasterio>=1.3,<2
+shapely>=2.0,<3
+pyproj>=3.6,<4
