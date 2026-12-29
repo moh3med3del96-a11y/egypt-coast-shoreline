@@ -12,10 +12,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "وضع التشغيل"
+        description: "وضع التشغيل (month = شهر معين في خانة الشهر)"
         type: choice
-        options: [weekly, current-month, latest, backfill, all]
+        options: [weekly, current-month, latest, backfill, month, all]
         default: weekly
+      month:
+        description: "شهر معين بصيغة YYYY-MM لوضع month (مثال: 2026-01)"
+        type: string
+        default: ""
       sector:
         description: "معرّف قطاع واحد (اختياري، مثال: burullus-damietta)"
         type: string
@@ -62,6 +66,9 @@ jobs:
           ARGS="--mode ${{ inputs.mode || 'weekly' }}"
           ARGS="$ARGS --max-backfill-sector-months ${{ inputs.max_backfill_sector_months || '7' }}"
           ARGS="$ARGS --time-budget-min ${{ inputs.time_budget_min || '240' }}"
+          if [ -n "${{ inputs.month }}" ]; then
+            ARGS="$ARGS --month ${{ inputs.month }}"
+          fi
           if [ -n "${{ inputs.sector }}" ]; then
             ARGS="$ARGS --sector ${{ inputs.sector }}"
           fi
